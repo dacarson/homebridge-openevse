@@ -50,12 +50,28 @@ export class OpenEvseClient {
     try {
       const headers: Record<string, string> = { ...this.headers };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
-      return await this.fetchImpl(this.baseUrl + path, {
+      const response = await this.fetchImpl(this.baseUrl + path, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: ctrl.signal,
       });
+      
+      // More specific error handling for different HTTP status codes
+      if (!response.ok) {
+        let errorMessage = `HTTP ${response.status}`;
+        try {
+          const errorText = await response.text();
+          if (errorText) {
+            errorMessage += ` - ${errorText}`;
+          }
+        } catch {
+          // Ignore parsing errors
+        }
+        throw new OpenEvseError(`${method} ${path}: ${errorMessage}`, response.status);
+      }
+      
+      return response;
     } catch (err) {
       const msg = (err as Error)?.name === 'AbortError' ? `timed out after ${this.timeoutMs} ms` : String(err);
       throw new OpenEvseError(`${method} ${path}: ${msg}`);

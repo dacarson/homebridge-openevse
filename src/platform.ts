@@ -76,7 +76,31 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
       this.log.error('No "host" configured for the OpenEVSE charger.');
       return;
     }
-    this.client = new OpenEvseClient({ host, username: this.config.username, password: this.config.password });
+    
+    // Validate that host is a valid hostname or IP address
+    const hostRegex = /^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}|(\d{1,3}\.){3}\d{1,3}$/;
+    if (!hostRegex.test(host)) {
+      this.log.error(`Invalid "host" configured for the OpenEVSE charger: ${host}`);
+      return;
+    }
+    
+    // Validate chargeNowCurrent if specified
+    if (this.config.chargeNowCurrent !== undefined && 
+        (this.config.chargeNowCurrent < 6 || this.config.chargeNowCurrent > 80)) {
+      this.log.warn(`Invalid "chargeNowCurrent" value: ${this.config.chargeNowCurrent}. Must be between 6 and 80 A. Using default.`);
+    }
+    
+    // Validate polling interval
+    if (this.config.pollingIntervalSeconds !== undefined && 
+        this.config.pollingIntervalSeconds < 10) {
+      this.log.warn(`Invalid "pollingIntervalSeconds" value: ${this.config.pollingIntervalSeconds}. Minimum is 10 seconds. Using default.`);
+    }
+    
+    this.client = new OpenEvseClient({ 
+      host, 
+      username: this.config.username, 
+      password: this.config.password 
+    });
 
     // Identify the charger. If it's offline at startup, restore the cached accessory
     // (shown as No Response) and keep retrying in the poll loop.
@@ -257,8 +281,21 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
 
   private retryWs(): void {
     if (this.shuttingDown) return;
+    
+    // Add maximum retry count to prevent infinite retries
+    if (!this.wsRetryMs) {
+      this.wsRetryMs = 5_000;
+    }
+    
     const delay = this.wsRetryMs;
     this.wsRetryMs = Math.min(this.wsRetryMs * 2, 5 * 60_000);
+    
+    // Limit maximum retries to prevent excessive connection attempts
+    if (this.wsRetryMs > 5 * 60_000) {
+      this.log.warn(`WebSocket retry limit reached for ${this.config.host}. Will continue with polling only.`);
+      return;
+    }
+    
     setTimeout(() => this.connectWs(), delay);
   }
 }

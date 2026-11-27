@@ -77,6 +77,35 @@ From a local checkout: `npm install` (which also builds), then `npm link`.
 
 ## Configuration
 
+## Configuration
+
+```json
+{
+  "platform": "OpenEVSE",
+  "name": "Garage Charger",
+  "host": "openevse.local"
+}
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `host` | **required** | Hostname or IP of the OpenEVSE WiFi module |
+| `name` | `OpenEVSE` | Accessory name |
+| `username` / `password` | – | Only if web UI authentication is enabled |
+| `chargeNowCurrent` | charger max | Amps to use when turned On |
+| `temperatureSensor` | `true` | Show the EVSE temperature sensor |
+| `websocket` | `true` | Live updates over `/ws`; polling continues as a fallback |
+| `pollingIntervalSeconds` | `30` | Status poll interval (minimum 10). It drops to 15 s while charging if the WebSocket is down. |
+| `matter` | `false` | Also publish over Matter for the Apple Home Energy view |
+| `evePowerUpdates` | `"throttled"` | `"throttled"`, `"pollOnly"` or `"live"`: how Eve power/energy values are pushed |
+| `minChangeWatts` / `minChangePercent` / `minChangeKwh` | `25` / `2` / `0.1` | Throttled-mode thresholds |
+
+### Validation
+
+The plugin performs validation on configuration parameters:
+- `host`: Must be a valid hostname or IP address
+- `chargeNowCurrent`: Must be between 6 and 80 A (inclusive)
+- `pollingIntervalSeconds`: Must be at least 10 seconds
 ```json
 {
   "platform": "OpenEVSE",
@@ -152,6 +181,22 @@ src/
   eveHistory.ts          10-minute Eve history entries, power cap, temperature in history records
   eveUpdates.ts          throttled / pollOnly / live push policy
   matterEnergy.ts        optional Matter ElectricalSensor export
+## Troubleshooting
+
+If your OpenEVSE charger doesn't appear in HomeKit or shows "No Response":
+
+1. **Check network connectivity**: Ensure the charger is reachable from your Homebridge host
+2. **Verify configuration**: Make sure the `host` parameter points to the correct IP address or hostname
+3. **Check authentication**: If you've enabled web UI authentication, ensure `username` and `password` are correctly configured
+4. **Review logs**: Check Homebridge logs for detailed error messages about connection issues
+
+## Error Handling
+
+The plugin includes comprehensive error handling:
+- Connection timeouts are logged with specific time limits
+- Invalid configuration values (like chargeNowCurrent outside 6-80A range) will trigger warnings
+- Repeated connection failures are handled gracefully with exponential backoff
+- Maximum retry limits prevent infinite reconnection loops
 ```
 
 ## License

@@ -195,12 +195,18 @@ export class OpenEvseAccessory {
     if (override !== undefined) this.override = override;
     // The status flag is authoritative for whether an override exists at all.
     if (status.manual_override === 0) this.override = null;
-    const view = viewFromStatus(status, this.override);
+    
+    // Guard against null view
+    const view = viewFromStatus(status, this.override || null);
     this.view = view;
     const { Characteristic: C } = this.api.hap;
 
-    this.charOn.updateValue(view.on);
-    this.charOutletInUse.updateValue(view.pluggedIn);
+    if (this.charOn) {
+      this.charOn.updateValue(view.on);
+    }
+    if (this.charOutletInUse) {
+      this.charOutletInUse.updateValue(view.pluggedIn);
+    }
     this.eveCurrentConsumption.update(view.powerW);
     this.eveTotalConsumption.update(view.totalKwh);
     this.eveVoltage.update(view.voltageV);
@@ -305,7 +311,11 @@ export class OpenEvseAccessory {
       this.revert();
       return;
     }
-    const action = actionForOn(turnOn, this.override, this.view?.charging ?? false, this.opts.chargeNowCurrent);
+    
+    // Add null check for view
+    const currentView = this.view || { charging: false };
+    
+    const action = actionForOn(turnOn, this.override, currentView.charging, this.opts.chargeNowCurrent);
     if (action.kind === 'none') {
       this.revert();
       return;
