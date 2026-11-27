@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+
+- Fix WebSocket connection retry loops that could cause infinite retries
+- Add configuration validation for host, chargeNowCurrent and pollingIntervalSeconds
+- Improve null safety in accessory methods to prevent crashes
+- Enhance error handling with more detailed logging including charger host information
+- Update documentation with troubleshooting guidance
+
 ## 1.0.2
 
 - Build against Homebridge 2.x (`devDependencies.homebridge` is now `^2.1.0`, matching the `>=2.1.0` requirement Matter support needs).
