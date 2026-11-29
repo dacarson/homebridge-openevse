@@ -20,19 +20,28 @@ export interface OpenEvseClientOptions {
  * answers on the LAN, optionally behind HTTP basic auth.
  */
 export class OpenEvseClient {
-  readonly baseUrl: string;
+  private _baseUrl = '';
   private readonly authHeader?: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: OpenEvseClientOptions) {
-    const host = opts.host.trim().replace(/\/+$/, '');
-    this.baseUrl = /^https?:\/\//.test(host) ? host : `http://${host}`;
+    this.setHost(opts.host);
     if (opts.username) {
       this.authHeader = 'Basic ' + Buffer.from(`${opts.username}:${opts.password ?? ''}`).toString('base64');
     }
     this.timeoutMs = opts.timeoutMs ?? 10_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  get baseUrl(): string {
+    return this._baseUrl;
+  }
+
+  /** Points the client at a new host or URL, e.g. after the charger's DHCP address changes. */
+  setHost(host: string): void {
+    const h = host.trim().replace(/\/+$/, '');
+    this._baseUrl = /^https?:\/\//.test(h) ? h : `http://${h}`;
   }
 
   /** ws:// URL for the firmware's push event stream. */

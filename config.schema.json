@@ -4,9 +4,6 @@
   "singular": true,
   "schema": {
     "type": "object",
-    "required": [
-      "host"
-    ],
     "properties": {
       "name": {
         "title": "Accessory Name",
@@ -14,10 +11,10 @@
         "default": "OpenEVSE"
       },
       "host": {
-        "title": "Charger host or IP",
+        "title": "Charger host or IP (optional)",
         "type": "string",
         "placeholder": "openevse.local",
-        "description": "Hostname or IP address of the OpenEVSE WiFi module (local API, no cloud account)."
+        "description": "Leave blank to find the charger automatically (mDNS/Bonjour). Set it only if discovery cannot reach the charger, or to choose between several chargers."
       },
       "username": {
         "title": "Web UI username",

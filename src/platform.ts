@@ -1,5 +1,7 @@
 import type { API, DynamicPlatformPlugin, Logger, PlatformAccessory, PlatformConfig } from 'homebridge';
 import { OpenEvseClient } from './openevse/client';
+import { OpenEvseDiscovery } from './openevse/discovery';
+import type { DiscoveredCharger } from './openevse/discovery';
 import type { OpenEvseStatus } from './openevse/types';
 import { mergeEvent } from './openevse/state';
 import { AccessoryContext, OpenEvseAccessory } from './accessory';
@@ -10,7 +12,7 @@ export const PLUGIN_NAME = 'homebridge-openevse';
 export const PLATFORM_NAME = 'OpenEVSE';
 
 interface OpenEvsePlatformConfig extends PlatformConfig {
-  host: string;
+  host?: string;
   username?: string;
   password?: string;
   pollingIntervalSeconds?: number;
@@ -26,6 +28,16 @@ interface OpenEvsePlatformConfig extends PlatformConfig {
 
 /** Events that mean the override/claims changed; re-fetch /override when seen. */
 const OVERRIDE_EVENT_KEYS = ['manual_override', 'override_version', 'claims_version'];
+
+/** The charger to talk to: a configured host, or one found over mDNS. */
+interface ChargerTarget {
+  host: string;      // host name, IP or base URL
+  mdnsId?: string;   // set when found over mDNS
+  name?: string;     // mDNS instance name (the charger's hostname)
+}
+
+/** How long to wait for the previously used charger before taking another one found. */
+const PREFERRED_CHARGER_WAIT_MS = 15_000;
 
 export class OpenEvsePlatform implements DynamicPlatformPlugin {
   private readonly cached: PlatformAccessory[] = [];
@@ -45,6 +57,13 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
   private infoComplete = false;
   private infoAttempts = 0;
   private failures = 0;
+  private target?: ChargerTarget;
+  private platformAccessory?: PlatformAccessory;
+  private discovery?: OpenEvseDiscovery;
+  private discoveryTimer?: NodeJS.Timeout;
+  private fallbackTimer?: NodeJS.Timeout;
+  private fallbackCharger?: DiscoveredCharger;
+  private readonly otherChargers = new Set<string>();
 
   constructor(
     public readonly log: Logger,
@@ -58,6 +77,9 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
       this.shuttingDown = true;
       this.accessory?.stop();
       if (this.pollTimer) clearTimeout(this.pollTimer);
+      if (this.discoveryTimer) clearInterval(this.discoveryTimer);
+      if (this.fallbackTimer) clearTimeout(this.fallbackTimer);
+      this.discovery?.stop();
       this.closeWs();
     });
   }
@@ -71,19 +93,6 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
   }
 
   private async init(): Promise<void> {
-    const host = this.config.host?.trim();
-    if (!host) {
-      this.log.error('No "host" configured for the OpenEVSE charger.');
-      return;
-    }
-    
-    // Validate that host is a valid hostname or IP address
-    const hostRegex = /^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}|(\d{1,3}\.){3}\d{1,3}$/;
-    if (!hostRegex.test(host)) {
-      this.log.error(`Invalid "host" configured for the OpenEVSE charger: ${host}`);
-      return;
-    }
-    
     // Validate chargeNowCurrent if specified
     if (this.config.chargeNowCurrent !== undefined && 
         (this.config.chargeNowCurrent < 6 || this.config.chargeNowCurrent > 80)) {
@@ -95,9 +104,105 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
         this.config.pollingIntervalSeconds < 10) {
       this.log.warn(`Invalid "pollingIntervalSeconds" value: ${this.config.pollingIntervalSeconds}. Minimum is 10 seconds. Using default.`);
     }
-    
-    this.client = new OpenEvseClient({ 
-      host, 
+
+    const host = this.config.host?.trim();
+    if (!host) {
+      this.startDiscovery();
+      return;
+    }
+
+    // Validate that host is a valid hostname or IP address
+    const hostRegex = /^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}|(\d{1,3}\.){3}\d{1,3}$/;
+    if (!hostRegex.test(host)) {
+      this.log.error(`Invalid "host" configured for the OpenEVSE charger: ${host}`);
+      return;
+    }
+    await this.connect({ host });
+  }
+
+  // ── mDNS discovery (used when no host is configured) ─────────────────────────────
+
+  private startDiscovery(): void {
+    // A charger used before is preferred, so a neighbour's charger is never picked up instead.
+    const preferred = this.cached
+      .map(a => (a.context as AccessoryContext).mdnsId)
+      .find((id): id is string => !!id);
+    this.log.info('No "host" configured; looking for an OpenEVSE charger on the network (mDNS).');
+    this.discovery = new OpenEvseDiscovery(
+      charger => this.onDiscovered(charger, preferred),
+      err => this.log.debug(`mDNS error: ${err instanceof Error ? err.message : err}`),
+    );
+    this.discovery.start();
+    let searches = 0;
+    this.discoveryTimer = setInterval(() => {
+      if (this.target) return;
+      if (++searches === 2) {
+        this.log.warn('No OpenEVSE charger found on the network yet; still looking. ' +
+          'If the charger is on another subnet or mDNS is blocked, set "host" in the plugin config.');
+      }
+      this.discovery?.refresh();
+    }, 60_000);
+    if (preferred) {
+      this.fallbackTimer = setTimeout(() => {
+        if (!this.target && this.fallbackCharger) {
+          this.log.warn(`Previously used OpenEVSE charger (${preferred}) not found; using ${this.fallbackCharger.name}.`);
+          this.useDiscovered(this.fallbackCharger);
+        }
+      }, PREFERRED_CHARGER_WAIT_MS);
+    }
+  }
+
+  private onDiscovered(charger: DiscoveredCharger, preferred?: string): void {
+    const target = this.target;
+    if (!target) {
+      if (preferred && charger.id !== preferred) {
+        this.fallbackCharger ??= charger;
+        return;
+      }
+      this.useDiscovered(charger);
+      return;
+    }
+    if (target.mdnsId !== charger.id) {
+      if (!this.otherChargers.has(charger.id)) {
+        this.otherChargers.add(charger.id);
+        this.log.info(`Also found OpenEVSE ${charger.name} at ${charger.baseUrl}; ignoring it. ` +
+          'This plugin controls one charger: set "host" to choose which.');
+      }
+      return;
+    }
+    if (target.host === charger.baseUrl) return;
+    // Same charger, new address/port/scheme (e.g. a DHCP change): follow it.
+    this.log.info(`OpenEVSE ${charger.name} is now at ${charger.baseUrl}`);
+    target.host = charger.baseUrl;
+    this.client?.setHost(charger.baseUrl);
+    const ctx = this.platformAccessory?.context as AccessoryContext | undefined;
+    if (ctx) {
+      ctx.host = charger.baseUrl;
+      this.api.updatePlatformAccessories([this.platformAccessory!]);
+    }
+    if (this.ws) {
+      try { this.ws.close(); } catch { /* ignore */ }
+      this.closeWs();
+      this.connectWs();
+    }
+    this.refreshSoon();
+  }
+
+  private useDiscovered(charger: DiscoveredCharger): void {
+    if (this.fallbackTimer) clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = undefined;
+    this.log.info(`Found OpenEVSE ${charger.name} at ${charger.baseUrl}`);
+    this.connect({ host: charger.baseUrl, mdnsId: charger.id, name: charger.name })
+      .catch(err => this.log.error('Plugin failed to initialize:', err));
+  }
+
+  // ── connecting to the charger ────────────────────────────────────────────────────
+
+  private async connect(target: ChargerTarget): Promise<void> {
+    this.target = target;
+    const host = target.host;
+    this.client = new OpenEvseClient({
+      host,
       username: this.config.username, 
       password: this.config.password 
     });
@@ -109,11 +214,12 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
     try {
       [status, config] = await Promise.all([this.client.getStatus(), this.client.getConfig()]);
     } catch (err) {
-      this.log.warn(`OpenEVSE at ${host} not reachable yet (${err instanceof Error ? err.message : err}); will keep trying.`);
+      this.log.warn(`OpenEVSE at ${this.client.baseUrl} not reachable yet (${err instanceof Error ? err.message : err}); will keep trying.`);
     }
 
     const mac = typeof status?.macaddress === 'string' ? status.macaddress : undefined;
     let platformAccessory = this.cached.find(a => (a.context as AccessoryContext).host === host)
+      ?? (target.mdnsId ? this.cached.find(a => (a.context as AccessoryContext).mdnsId === target.mdnsId) : undefined)
       ?? (mac ? this.cached.find(a => (a.context as AccessoryContext).id === mac) : undefined);
     const stale = this.cached.filter(a => a !== platformAccessory);
     if (stale.length) this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);
@@ -124,16 +230,19 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
         this.schedulePoll(30_000, true);
         return;
       }
-      const id = mac ?? host;
-      const displayName = this.config.name || 'OpenEVSE';
+      const id = mac ?? target.mdnsId ?? host;
+      const displayName = this.config.name || target.name || 'OpenEVSE';
       platformAccessory = new this.api.platformAccessory(displayName, this.api.hap.uuid.generate(`openevse-${id}`));
-      (platformAccessory.context as AccessoryContext) = { id, host, displayName };
+      (platformAccessory.context as AccessoryContext) = { id, host, mdnsId: target.mdnsId, displayName };
       this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [platformAccessory]);
       this.log.info(`Registered OpenEVSE accessory ${displayName} (${id})`);
     } else {
-      (platformAccessory.context as AccessoryContext).host = host;
+      const ctx = platformAccessory.context as AccessoryContext;
+      ctx.host = host;
+      if (target.mdnsId) ctx.mdnsId = target.mdnsId;
     }
 
+    this.platformAccessory = platformAccessory;
     this.accessory = new OpenEvseAccessory(this.api, this.log, platformAccessory, this.client, {
       matter: this.config.matter ?? false,
       temperatureSensor: this.config.temperatureSensor ?? true,
@@ -165,7 +274,9 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = setTimeout(() => {
       if (initOnly && !this.accessory) {
-        this.init().catch(err => this.log.error('Init retry failed:', err));
+        if (!this.target) return;
+        this.discovery?.refresh();
+        this.connect(this.target).catch(err => this.log.error('Init retry failed:', err));
       } else {
         void this.poll();
       }
@@ -201,6 +312,8 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
         this.log.warn(`Poll failed (${this.failures}x): ${err instanceof Error ? err.message : err}`);
       }
       if (this.failures >= 2) this.accessory.markNoResponse();
+      // A discovered charger may have a new DHCP address: look for it again.
+      if (this.failures === 2 || this.failures % 10 === 0) this.discovery?.refresh();
     } finally {
       this.pollInFlight = false;
       this.schedulePoll();
@@ -292,7 +405,7 @@ export class OpenEvsePlatform implements DynamicPlatformPlugin {
     
     // Limit maximum retries to prevent excessive connection attempts
     if (this.wsRetryMs > 5 * 60_000) {
-      this.log.warn(`WebSocket retry limit reached for ${this.config.host}. Will continue with polling only.`);
+      this.log.warn(`WebSocket retry limit reached for ${this.client?.baseUrl}. Will continue with polling only.`);
       return;
     }
     

@@ -25,6 +25,8 @@ import fakegato = require('fakegato-history');
 export interface AccessoryContext {
   id: string;           // stable id: MAC address if known, else host
   host: string;
+  /** Chip ID from the charger's mDNS advertisement, once it has been discovered. */
+  mdnsId?: string;
   displayName: string;
 }
 

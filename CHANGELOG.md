@@ -1,7 +1,9 @@
 # Changelog
 
-## 1.0.3
+## 1.1.0
 
+- `host` is now optional. Without it, the plugin finds the charger automatically from its mDNS/Bonjour advertisement (`_openevse._tcp`), using the advertised port and HTTP/HTTPS setting. The charger is remembered by its unique chip ID, and the plugin follows it to a new address after a DHCP change. Set `host` to skip discovery, for example when the charger is on another subnet. Existing configs with `host` behave as before.
+- New dependency: `bonjour-service`.
 - Fix WebSocket connection retry loops that could cause infinite retries
 - Add configuration validation for host, chargeNowCurrent and pollingIntervalSeconds
 - Improve null safety in accessory methods to prevent crashes

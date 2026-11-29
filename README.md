@@ -77,21 +77,22 @@ From a local checkout: `npm install` (which also builds), then `npm link`.
 
 ## Configuration
 
-## Configuration
-
 ```json
 {
   "platform": "OpenEVSE",
-  "name": "Garage Charger",
-  "host": "openevse.local"
+  "name": "Garage Charger"
 }
 ```
 
+No address is needed: the charger advertises itself on the network over mDNS/Bonjour (`_openevse._tcp`), and the plugin finds it automatically, using the port and HTTP/HTTPS setting the charger advertises. The charger is remembered by its unique chip ID, so renaming it or a new DHCP address doesn't create a new accessory; if its address changes, the plugin finds it again.
+
+Set `host` only if discovery can't reach the charger (for example, it's on a different subnet or VLAN, or multicast is blocked), or if you have more than one charger and want to choose which one this plugin controls. Without `host`, the plugin uses the first charger it finds, and afterwards keeps using that one.
+
 | Key | Default | Description |
 |---|---|---|
-| `host` | **required** | Hostname or IP of the OpenEVSE WiFi module |
+| `host` | discovered | Hostname or IP of the OpenEVSE WiFi module. Leave blank to find it automatically. |
 | `name` | `OpenEVSE` | Accessory name |
-| `username` / `password` | – | Only if web UI authentication is enabled |
+| `username` / `password` | – | Only if web UI authentication is enabled (discovery works without them, but the API needs them) |
 | `chargeNowCurrent` | charger max | Amps to use when turned On |
 | `temperatureSensor` | `true` | Show the EVSE temperature sensor |
 | `websocket` | `true` | Live updates over `/ws`; polling continues as a fallback |
@@ -103,29 +104,9 @@ From a local checkout: `npm install` (which also builds), then `npm link`.
 ### Validation
 
 The plugin performs validation on configuration parameters:
-- `host`: Must be a valid hostname or IP address
+- `host` (if set): Must be a valid hostname or IP address
 - `chargeNowCurrent`: Must be between 6 and 80 A (inclusive)
 - `pollingIntervalSeconds`: Must be at least 10 seconds
-```json
-{
-  "platform": "OpenEVSE",
-  "name": "Garage Charger",
-  "host": "openevse.local"
-}
-```
-
-| Key | Default | Description |
-|---|---|---|
-| `host` | **required** | Hostname or IP of the OpenEVSE WiFi module |
-| `name` | `OpenEVSE` | Accessory name |
-| `username` / `password` | – | Only if web UI authentication is enabled |
-| `chargeNowCurrent` | charger max | Amps to use when turned On |
-| `temperatureSensor` | `true` | Show the EVSE temperature sensor |
-| `websocket` | `true` | Live updates over `/ws`; polling continues as a fallback |
-| `pollingIntervalSeconds` | `30` | Status poll interval (minimum 10). It drops to 15 s while charging if the WebSocket is down. |
-| `matter` | `false` | Also publish over Matter for the Apple Home Energy view |
-| `evePowerUpdates` | `"throttled"` | `"throttled"`, `"pollOnly"` or `"live"`: how Eve power/energy values are pushed |
-| `minChangeWatts` / `minChangePercent` / `minChangeKwh` | `25` / `2` / `0.1` | Throttled-mode thresholds |
 
 ### Eve power & energy updates
 
@@ -186,9 +167,10 @@ src/
 If your OpenEVSE charger doesn't appear in HomeKit or shows "No Response":
 
 1. **Check network connectivity**: Ensure the charger is reachable from your Homebridge host
-2. **Verify configuration**: Make sure the `host` parameter points to the correct IP address or hostname
-3. **Check authentication**: If you've enabled web UI authentication, ensure `username` and `password` are correctly configured
-4. **Review logs**: Check Homebridge logs for detailed error messages about connection issues
+2. **Check discovery**: Without `host`, the log says `Found OpenEVSE <name> at <address>` once the charger is discovered. If it keeps saying no charger was found, the Homebridge host probably isn't receiving the charger's mDNS broadcasts (different subnet/VLAN, or multicast filtered); set `host` to the charger's IP address instead
+3. **Verify configuration**: If you set `host`, make sure it points to the correct IP address or hostname
+4. **Check authentication**: If you've enabled web UI authentication, ensure `username` and `password` are correctly configured
+5. **Review logs**: Check Homebridge logs for detailed error messages about connection issues
 
 ## Error Handling
 
