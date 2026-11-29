@@ -44,34 +44,23 @@ export class OpenEvseClient {
     return this.authHeader ? { Authorization: this.authHeader } : {};
   }
 
+  /**
+   * Sends a request and returns the response whatever its status — callers
+   * such as getOverride()/clearOverride() treat some non-2xx codes as normal.
+   * Throws only on network errors and timeouts.
+   */
   private async request(method: string, path: string, body?: unknown): Promise<Response> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     try {
       const headers: Record<string, string> = { ...this.headers };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
-      const response = await this.fetchImpl(this.baseUrl + path, {
+      return await this.fetchImpl(this.baseUrl + path, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: ctrl.signal,
       });
-      
-      // More specific error handling for different HTTP status codes
-      if (!response.ok) {
-        let errorMessage = `HTTP ${response.status}`;
-        try {
-          const errorText = await response.text();
-          if (errorText) {
-            errorMessage += ` - ${errorText}`;
-          }
-        } catch {
-          // Ignore parsing errors
-        }
-        throw new OpenEvseError(`${method} ${path}: ${errorMessage}`, response.status);
-      }
-      
-      return response;
     } catch (err) {
       const msg = (err as Error)?.name === 'AbortError' ? `timed out after ${this.timeoutMs} ms` : String(err);
       throw new OpenEvseError(`${method} ${path}: ${msg}`);
@@ -80,9 +69,21 @@ export class OpenEvseClient {
     }
   }
 
+  /** Error for a non-2xx response, including the response body when there is one. */
+  private async httpError(method: string, path: string, res: Response): Promise<OpenEvseError> {
+    let detail = '';
+    try {
+      const text = await res.text();
+      if (text) detail = ` - ${text}`;
+    } catch {
+      // Body unreadable; the status alone will do.
+    }
+    return new OpenEvseError(`${method} ${path}: HTTP ${res.status}${detail}`, res.status);
+  }
+
   private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
     const res = await this.request(method, path, body);
-    if (!res.ok) throw new OpenEvseError(`${method} ${path}: HTTP ${res.status}`, res.status);
+    if (!res.ok) throw await this.httpError(method, path, res);
     return (await res.json()) as T;
   }
 
@@ -98,7 +99,7 @@ export class OpenEvseClient {
   async getOverride(): Promise<EvseProperties | null> {
     const res = await this.request('GET', '/override');
     if (res.status === 404) return null;
-    if (!res.ok) throw new OpenEvseError(`GET /override: HTTP ${res.status}`, res.status);
+    if (!res.ok) throw await this.httpError('GET', '/override', res);
     const body = (await res.json()) as EvseProperties;
     return body && Object.keys(body).length > 0 ? body : null;
   }
@@ -117,7 +118,7 @@ export class OpenEvseClient {
     const res = await this.request('DELETE', '/override');
     // 500 "Failed to release" is returned when there is no override to release.
     if (!res.ok && res.status !== 404 && res.status !== 500) {
-      throw new OpenEvseError(`DELETE /override: HTTP ${res.status}`, res.status);
+      throw await this.httpError('DELETE', '/override', res);
     }
   }
 }

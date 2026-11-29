@@ -116,6 +116,23 @@ describe('OpenEvseClient against a mock charger', () => {
     await client.clearOverride(); // 500 when nothing to release is not an error
   });
 
+  it('reports HTTP errors with their status and body', async () => {
+    await assert.rejects(client.getConfig(), (err: Error & { status?: number }) => {
+      assert.equal(err.status, 404);
+      assert.equal(err.message, 'GET /config: HTTP 404 - {}');
+      return true;
+    });
+  });
+
+  it('treats a 404 from /override as no override', async () => {
+    const c = new OpenEvseClient({
+      host: 'evse.local',
+      fetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch,
+    });
+    assert.equal(await c.getOverride(), null);
+    await c.clearOverride();
+  });
+
   it('builds the websocket URL', () => {
     assert.match(client.wsUrl, /^ws:\/\/127\.0\.0\.1:\d+\/ws$/);
   });
