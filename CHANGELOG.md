@@ -7,6 +7,7 @@
 - Improve null safety in accessory methods to prevent crashes
 - Enhance error handling with more detailed logging including charger host information
 - Update documentation with troubleshooting guidance
+- Fix Matter `electricalEnergyMeasurement` updates being rejected on newer Homebridge with `Constraint "min startTimestamp + 1"`. The first periodic-energy report could have `endTimestamp == startTimestamp` when it landed in the same second as registration; periods are now only sent once they span at least one second, and the window reopens if the clock steps backwards.
 
 ## 1.0.2
 

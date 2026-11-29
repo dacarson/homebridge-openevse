@@ -70,6 +70,33 @@ describe('MatterEnergyBridge energy event rate', () => {
     assert.deepEqual(first.periodicEnergyImported, { energy: 0, startTimestamp: registeredS, endTimestamp: registeredS + 15 });
   });
 
+  it('never sends a zero-length period when the first update lands in the registration second', async () => {
+    bridge = makeBridge(calls);
+    assert.equal(await bridge.register(1, 'Test', readings(1000)), true);
+    // No clock tick: update() in the same second register() opened the window.
+    await bridge.update(readings(1000));
+    const [first] = energyUpdates(calls);
+    assert.deepEqual(first.cumulativeEnergyImported, { energy: 1_000_000 });
+    assert.equal(first.periodicEnergyImported, undefined, 'period must not have end == start');
+
+    // The next poll sends the period once it spans at least a second.
+    const registeredS = nowS();
+    const [second] = await poll(1000);
+    assert.deepEqual(second.periodicEnergyImported, { energy: 0, startTimestamp: registeredS, endTimestamp: registeredS + 15 });
+  });
+
+  it('reopens the period if the clock steps backwards', async () => {
+    await start(1000);
+    mock.timers.setTime(Date.now() - 3600_000);
+    const t = nowS();
+    await poll(1000); // reopens at t + 15
+    for (let i = 0; i < POLLS_PER_PERIOD - 1; i++) await poll(1000);
+    const [update] = await poll(1000);
+    const p = update.periodicEnergyImported!;
+    assert.ok(p.endTimestamp! > p.startTimestamp!, 'end must be after start');
+    assert.equal(p.startTimestamp, t + 15);
+  });
+
   it('emits nothing while idle except the 15-minute heartbeat', async () => {
     await start(1000);
     const from = calls.length;

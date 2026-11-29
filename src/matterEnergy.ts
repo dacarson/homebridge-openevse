@@ -160,6 +160,10 @@ export class MatterEnergyBridge {
 
   // The first update() after registration always reports both readings.
   private _firstUpdateSent = false;
+  // The first periodic window is sent as soon as it spans a second, rather
+  // than waiting a full period (it can't go out on the first update when
+  // that lands in the same second as registration).
+  private _firstPeriodicSent = false;
   // Whether the previous poll saw the charger drawing power.
   private _wasActive = false;
   // Set on an idle -> active transition; emits the open period early once it
@@ -236,12 +240,20 @@ export class MatterEnergyBridge {
       || nowS - this._lastCumulativeS >= ENERGY_REPORT_INTERVAL_S;
     if (cumulativeDue) state.cumulativeEnergyImported = { energy: cumulativeMilli };
 
-    if (this._periodStartS === null) this._openPeriod(nowS, readings.energyWh);
+    // Reopen the window if none is open, or if the wall clock stepped
+    // backwards past its start (e.g. an NTP correction) — otherwise the
+    // window could never satisfy end > start again.
+    if (this._periodStartS === null || nowS < this._periodStartS) this._openPeriod(nowS, readings.energyWh);
     const startS = this._periodStartS!;
     const deltaWh = Math.max(0, readings.energyWh - this._periodStartEnergyWh);
-    const periodicDue = !this._firstUpdateSent
+    // Matter requires endTimestamp >= startTimestamp + 1, and matter.js
+    // rejects the whole update otherwise. The first update() typically runs
+    // in the same second as register() opened the window, so a period is
+    // only due once it spans at least one second; until then it stays open.
+    const periodicDue = nowS > startS && (
+      !this._firstPeriodicSent
       || nowS - startS >= ENERGY_REPORT_INTERVAL_S
-      || (this._activationPending && deltaWh > 0);
+      || (this._activationPending && deltaWh > 0));
     if (periodicDue) {
       state.periodicEnergyImported = { energy: milli(deltaWh), startTimestamp: startS, endTimestamp: nowS };
     }
@@ -255,6 +267,7 @@ export class MatterEnergyBridge {
       if (periodicDue) {
         this._openPeriod(nowS, readings.energyWh);
         this._activationPending = false;
+        this._firstPeriodicSent = true;
       }
     };
     return { state, commit };
