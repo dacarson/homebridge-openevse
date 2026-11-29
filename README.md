@@ -9,6 +9,13 @@ A [Homebridge](https://homebridge.io) dynamic platform plugin for **OpenEVSE** E
 
 It's the successor to [homebridge-chargepoint](https://github.com/dacarson/homebridge-chargepoint) and keeps that plugin's Eve Energy presentation, fakegato history, throttled Eve updates and Apple Home Energy (Matter) export.
 
+## What's new in 1.1.0
+
+- **No address needed.** The plugin finds the charger on your network automatically (mDNS/Bonjour) and follows it if its IP address changes. `host` is now optional; existing configs that set it keep working as before.
+- Fixes for WebSocket reconnect loops, turning charging off when there's no override to release, and Matter energy updates rejected by newer Homebridge.
+
+See the [changelog](https://github.com/dacarson/homebridge-openevse/blob/main/CHANGELOG.md) for all releases.
+
 ## Features
 
 - **Eve Energy outlet**: live watts, amps and volts, plus lifetime kWh from the charger's own energy meter. Eve history graphs for power and temperature work, but [history power is capped at 6,553.5 W](#eve-history).
